@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
+Disallow: /au/checkout/
 Disallow: /au/checkout-intent/
 Sitemap: https://powerdealdesk.com/sitemap.xml
