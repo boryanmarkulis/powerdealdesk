@@ -1,9 +1,21 @@
-/*! PowerDealDesk checkout email gate — intercepts buy.stripe.com CTAs */
+/*! PowerDealDesk checkout email gate.
+ * Payment Link URLs live only in this file. HTML CTAs point at /au/checkout-intent/.
+ * buy.stripe.com is not requested until the buyer continues through the email gate.
+ */
 (function () {
   'use strict';
   if (window.__pddCheckoutGate) return;
   window.__pddCheckoutGate = true;
 
+  var URLS = {
+    report: 'https://buy.stripe.com/3cI00kcMO2t6fDvg9K48006',
+    featured: 'https://buy.stripe.com/8x26oI3ceebOezr6za48005',
+    pro_yearly: 'https://buy.stripe.com/7sYdRa4gid7K3UN2iU48001',
+    pro_monthly: 'https://buy.stripe.com/4gM8wQ146ffS9f74r248000',
+    team_yearly: 'https://buy.stripe.com/eVq3cwaEG1p24YR6za48002',
+    nsw_pack: 'https://buy.stripe.com/5kQdRafZ07Nqajb2iU48004'
+  };
+  // Path id -> sku. The older report Payment Link still maps to sku report.
   var SKU = {
     '3cI00kcMO2t6fDvg9K48006': 'report',
     'aFaaEYfZ0aZCajbg9K48003': 'report',
@@ -24,24 +36,72 @@
   var FORMSUBMIT = 'https://formsubmit.co/ajax/deals@powerdealdesk.com';
   var pending = null; // { url, sku, slug }
 
-  function skuFromUrl(href) {
+  function skuFromStripeHref(href) {
     try {
       var u = new URL(href, location.href);
+      if (!/buy\.stripe\.com$/i.test(u.hostname)) return '';
       var m = u.pathname.match(/\/([A-Za-z0-9]+)$/);
       var id = m ? m[1] : '';
-      return SKU[id] || id || 'unknown';
+      return SKU[id] || '';
     } catch (e) {
-      return 'unknown';
+      return '';
     }
   }
 
-  function slugFromUrl(href) {
+  function slugFromStripeHref(href) {
     try {
       var u = new URL(href, location.href);
       return u.searchParams.get('client_reference_id') || '';
     } catch (e) {
       return '';
     }
+  }
+
+  function pageProject() {
+    try {
+      return new URL(location.href).searchParams.get('project') || '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function buildBuyUrl(sku, slug) {
+    var base = URLS[sku];
+    if (!base) return '';
+    var u = new URL(base);
+    if (slug) u.searchParams.set('client_reference_id', slug);
+    return u.toString();
+  }
+
+  function intentFromAnchor(a) {
+    if (!a || !a.getAttribute) return null;
+    var href = a.getAttribute('href') || '';
+    var sku = a.getAttribute('data-pdd-sku') || '';
+    var slug = a.getAttribute('data-pdd-slug') || '';
+    var isBuy = false;
+    if (a.classList) isBuy = a.classList.contains('pdd-buy');
+    else isBuy = /(^|\s)pdd-buy(\s|$)/.test(a.className || '');
+    var isCheckout = false;
+    var isStripe = /buy\.stripe\.com\//i.test(href);
+    if (href) {
+      try {
+        var u = new URL(href, location.href);
+        var path = (u.pathname || '').replace(/\/+$/, '');
+        if (path === '/au/checkout-intent') {
+          isCheckout = true;
+          if (!sku) sku = u.searchParams.get('sku') || '';
+          if (!slug) slug = u.searchParams.get('project') || u.searchParams.get('client_reference_id') || '';
+        }
+      } catch (e) {}
+    }
+    if (!isBuy && !a.hasAttribute('data-pdd-sku') && !isCheckout && !isStripe) return null;
+    if (!sku && isStripe) sku = skuFromStripeHref(href);
+    if (!slug && isStripe) slug = slugFromStripeHref(href);
+    if (!slug) slug = pageProject();
+    if (!sku || !URLS[sku]) return null;
+    var url = buildBuyUrl(sku, slug);
+    if (!url) return null;
+    return { url: url, sku: sku, slug: slug, stripeHref: isStripe };
   }
 
   function ensureModal() {
@@ -78,14 +138,17 @@
     return el;
   }
 
-  function openModal(href) {
-    var sku = skuFromUrl(href);
-    var slug = slugFromUrl(href);
-    pending = { url: href, sku: sku, slug: slug };
+  function openModal(intent) {
+    pending = { url: intent.url, sku: intent.sku, slug: intent.slug || '' };
     var el = ensureModal();
-    var label = LABELS[sku] || sku;
-    if (slug) label += ' · ' + slug;
+    var label = LABELS[intent.sku] || intent.sku;
+    if (intent.slug) label += ' · ' + intent.slug;
     document.getElementById('pdd-cg-sku').textContent = label;
+    var go = document.getElementById('pdd-cg-go');
+    if (go) {
+      go.disabled = false;
+      go.textContent = 'Continue to secure checkout';
+    }
     el.hidden = false;
     document.documentElement.classList.add('pdd-cg-open');
     setTimeout(function () {
@@ -170,7 +233,7 @@
 
   function onSubmit(e) {
     e.preventDefault();
-    if (!pending) return;
+    if (!pending || !pending.url) return;
     var emailEl = document.getElementById('pdd-cg-email');
     var email = (emailEl && emailEl.value || '').trim();
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -218,30 +281,51 @@
     setTimeout(go2, 2500);
   }
 
-  function isStripeBuy(a) {
-    if (!a || !a.getAttribute) return null;
-    var href = a.getAttribute('href') || '';
-    if (/buy\.stripe\.com\//i.test(href)) return a;
-    return null;
+  function onActivate(e) {
+    var t = e.target;
+    if (!t) return;
+    var a = t.closest ? t.closest('a') : null;
+    if (!a) {
+      while (t && t !== document && t.tagName !== 'A') t = t.parentNode;
+      a = t && t.tagName === 'A' ? t : null;
+    }
+    if (!a) return;
+    var raw = a.getAttribute('href') || '';
+    var intent = intentFromAnchor(a);
+    if (!intent) {
+      // Never let a leftover Payment Link href navigate: a GET opens a Checkout Session.
+      if (/buy\.stripe\.com\//i.test(raw)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    openModal(intent);
   }
 
-  document.addEventListener(
-    'click',
-    function (e) {
-      var t = e.target;
-      if (!t) return;
-      var a = t.closest ? t.closest('a') : null;
-      if (!a) {
-        while (t && t !== document && t.tagName !== 'A') t = t.parentNode;
-        a = t && t.tagName === 'A' ? t : null;
-      }
-      var link = isStripeBuy(a);
-      if (!link) return;
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button === 1) return;
-      e.preventDefault();
-      e.stopPropagation();
-      openModal(link.href);
-    },
-    true
-  );
+  document.addEventListener('click', onActivate, true);
+  document.addEventListener('auxclick', function (e) {
+    if (e.button === 1) onActivate(e);
+  }, true);
+
+  function bootIntentPage() {
+    var path = (location.pathname || '').replace(/\/+$/, '');
+    if (path !== '/au/checkout-intent') return;
+    var params;
+    try { params = new URLSearchParams(location.search); } catch (e) { return; }
+    var sku = params.get('sku') || '';
+    var slug = params.get('project') || params.get('client_reference_id') || '';
+    var msg = document.getElementById('msg');
+    if (!sku || !URLS[sku]) {
+      if (msg) msg.textContent = 'No checkout in progress.';
+      return;
+    }
+    // Same email gate as a CTA click. Do not navigate to Stripe from this page.
+    openModal({ url: buildBuyUrl(sku, slug), sku: sku, slug: slug });
+  }
+
+  if (document.body) bootIntentPage();
+  else document.addEventListener('DOMContentLoaded', bootIntentPage);
 })();
