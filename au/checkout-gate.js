@@ -344,7 +344,7 @@
 (function () {
   'use strict';
   if (window.pddSendForm) return;
-  var PDD_FORM_ENDPOINTS = [];
+  var PDD_FORM_ENDPOINTS = [{type:'apps', url:"https://script.google.com/macros/s/AKfycbyPtZqhGDC_4bmZr6mnvD3mcnibFK2RkNqtihn4GJqZbTsa9KazYYpn2eRkf4b2jfXUcQ/exec"}];
   var FS_AJAX = 'https://formsubmit.co/ajax/deals@powerdealdesk.com';
   var TO = 'deals@powerdealdesk.com';
 
