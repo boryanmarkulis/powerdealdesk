@@ -190,7 +190,10 @@
       return false;
     }
     var done;
-    try {
+    if (window.pddSendForm) {
+      // 2026-12-07: shared sender tries the configured intake endpoint(s), then FormSubmit.
+      done = window.pddSendForm(fields, { timeout: 2400 }).then(function () {}, function () {});
+    } else try {
       done = fetch(FORMSUBMIT, {
         method: 'POST',
         headers: { Accept: 'application/json' },
@@ -327,4 +330,116 @@
   // Exposed for tests (do not call buy.stripe.com from automated checks).
   window.__pddBuyUrlFromLink = buyUrlFromLink;
   window.__pddOpenCheckoutModal = openModal;
+})();
+
+/*! PowerDealDesk form sender (2026-12-07).
+ * FormSubmit.co went down (HTTP 521) on 2026-12-07, so every <form action="https://formsubmit.co/...">
+ * is now submitted here with fetch. Order: configured intake endpoints (below), then FormSubmit's
+ * AJAX endpoint (works again if the service recovers), then a mailto: fallback with the details
+ * prefilled so no lead is lost. Honeypot (_honey) and _next redirects are kept as before.
+ * To switch the backend, edit PDD_FORM_ENDPOINTS only:
+ *   {type:'apps', url:'https://script.google.com/macros/s/<id>/exec'}  deals@ Apps Script intake (see relay/FORM_INTAKE.md)
+ *   {type:'web3forms', key:'<public access key>'}                       Web3Forms free tier, emails the key's address
+ */
+(function () {
+  'use strict';
+  if (window.pddSendForm) return;
+  var PDD_FORM_ENDPOINTS = [];
+  var FS_AJAX = 'https://formsubmit.co/ajax/deals@powerdealdesk.com';
+  var TO = 'deals@powerdealdesk.com';
+
+  function withTimeout(url, opts, ms) {
+    if (window.AbortController) {
+      var c = new AbortController();
+      opts.signal = c.signal;
+      setTimeout(function () { try { c.abort(); } catch (e) {} }, ms);
+    }
+    return fetch(url, opts);
+  }
+  function plain(fields) {
+    var o = {};
+    Object.keys(fields).forEach(function (k) { if (k.charAt(0) !== '_' && fields[k] !== '') o[k] = fields[k]; });
+    return o;
+  }
+  function tryEndpoint(ep, fields, ms) {
+    if (ep.type === 'apps') {
+      return withTimeout(ep.url, {
+        method: 'POST', redirect: 'follow', credentials: 'omit',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ pddForm: 1, subject: fields._subject || 'Website form', fields: plain(fields), page: location.href, ts: new Date().toISOString(), hp: fields._honey || '' })
+      }, ms).then(function (r) { return r.json(); }).then(function (j) { return !!(j && j.ok); });
+    }
+    if (ep.type === 'web3forms') {
+      var b = plain(fields);
+      b.access_key = ep.key; b.subject = fields._subject || 'Website form'; b.from_name = 'PowerDealDesk site'; b.botcheck = '';
+      return withTimeout('https://api.web3forms.com/submit', {
+        method: 'POST', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(b)
+      }, ms).then(function (r) { return r.json(); }).then(function (j) { return !!(j && j.success); });
+    }
+    // FormSubmit AJAX: multipart FormData, CORS-simple
+    var f = new FormData();
+    Object.keys(fields).forEach(function (k) { f.append(k, fields[k]); });
+    return withTimeout(FS_AJAX, { method: 'POST', headers: { Accept: 'application/json' }, body: f, mode: 'cors', credentials: 'omit' }, ms)
+      .then(function (r) { return r.ok ? r.json().then(function (j) { return !(j && (j.success === 'false' || j.success === false)); }, function () { return true; }) : false; });
+  }
+  // fields: flat object of strings. Resolves true when any endpoint accepted it, false otherwise.
+  window.pddSendForm = function (fields, opts) {
+    var ms = (opts && opts.timeout) || 7000;
+    var list = PDD_FORM_ENDPOINTS.concat([{ type: 'formsubmit' }]);
+    var i = 0;
+    function next() {
+      if (i >= list.length) return Promise.resolve(false);
+      var ep = list[i++];
+      var p;
+      try { p = tryEndpoint(ep, fields, ms); } catch (e) { p = Promise.resolve(false); }
+      return p.then(function (ok) { return ok ? true : next(); }, function () { return next(); });
+    }
+    return next();
+  };
+
+  function mailtoFor(fields) {
+    var lines = ['Sent from ' + location.href, ''];
+    var o = plain(fields);
+    Object.keys(o).forEach(function (k) { lines.push(k + ': ' + o[k]); });
+    var body = lines.join('\n');
+    if (body.length > 1500) body = body.slice(0, 1500);
+    return 'mailto:' + TO + '?subject=' + encodeURIComponent(fields._subject || 'Website form') + '&body=' + encodeURIComponent(body);
+  }
+  function showFail(form, fields) {
+    var box = form.querySelector('.pdd-form-fail');
+    if (!box) {
+      box = document.createElement('p');
+      box.className = 'pdd-form-fail';
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'margin:.75em 0 0;padding:.6em .8em;border:1px solid #c9a227;border-radius:6px;background:#fff8e1;color:#333;font-size:.95em';
+      form.appendChild(box);
+    }
+    box.innerHTML = 'We could not send this just now, and nothing was submitted. Please <a href="' + mailtoFor(fields).replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '">email it to ' + TO + '</a> (your details are filled in), or try again in a minute.';
+  }
+
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || form.tagName !== 'FORM' || form.id === 'pdd-cg-form') return;
+    var act = form.getAttribute('action') || '';
+    if (act.indexOf('formsubmit.co') === -1 || form.hasAttribute('data-pdd-native')) return;
+    e.preventDefault();
+    if (form.__pddBusy) return;
+    var fields = {};
+    var fd = new FormData(form);
+    fd.forEach(function (v, k) { if (typeof v === 'string') fields[k] = v; });
+    var next = fields._next || '/au/thanks/';
+    if (fields._honey) { location.href = next; return; } // bot: pretend success, send nothing
+    var btn = form.querySelector('button, input[type=submit]');
+    var label = btn ? (btn.tagName === 'BUTTON' ? btn.textContent : btn.value) : '';
+    form.__pddBusy = true;
+    if (btn) { btn.disabled = true; if (btn.tagName === 'BUTTON') btn.textContent = 'Sending…'; }
+    var old = form.querySelector('.pdd-form-fail'); if (old) old.remove();
+    window.pddSendForm(fields).then(function (ok) {
+      if (ok) { location.href = next; return; }
+      form.__pddBusy = false;
+      if (btn) { btn.disabled = false; if (btn.tagName === 'BUTTON') btn.textContent = label; }
+      showFail(form, fields);
+    });
+  }, true);
 })();
