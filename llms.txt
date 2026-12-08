@@ -11,7 +11,7 @@
 - Project pages: https://powerdealdesk.com/au/projects/<slug>/ (one per AEMO site)
 - [Battery project owners (3+ sites)](https://powerdealdesk.com/au/owners/): https://powerdealdesk.com/au/owners/<owner-slug>/
 - [List or claim your project](https://powerdealdesk.com/au/list-your-project/)
-- [Home, plans and free brief](https://powerdealdesk.com/au/)
+- [Home, plans and free brief](https://powerdealdesk.com/)
 
 ## Data (public-record fields only)
 - [projects.csv](https://powerdealdesk.com/au/data/projects.csv)
